@@ -58,16 +58,14 @@ import Text.Pandoc.Shared
 import Text.Pandoc.URI (escapeURI, isURI, pBase64DataURI)
 import Text.Pandoc.XML (fromEntities)
 import Text.Pandoc.Readers.Metadata (yamlBsToMeta, yamlBsToRefs, yamlMetaBlock)
--- import Debug.Trace (traceShowId)
 
 type MarkdownParser m = ParsecT Sources ParserState m
 
 type F = Future ParserState
 
--- | Read markdown from an input string and return a Pandoc document.
 readMarkdown :: (PandocMonad m, ToSources a)
-             => ReaderOptions -- ^ Reader options
-             -> a             -- ^ Input
+             => ReaderOptions
+             -> a
              -> m Pandoc
 readMarkdown opts s = do
   parsed <- readWithM parseMarkdown def{ stateOptions = opts }
@@ -76,8 +74,6 @@ readMarkdown opts s = do
     Right result -> return result
     Left e       -> throwError e
 
--- | Read a YAML string and convert it to pandoc metadata.
--- String scalars in the YAML are parsed as Markdown.
 yamlToMeta :: PandocMonad m
            => ReaderOptions
            -> Maybe FilePath
@@ -99,9 +95,6 @@ yamlToMeta opts mbfp bstr = do
     Right result -> return result
     Left e       -> throwError e
 
--- | Read a YAML string and extract references from the
--- 'references' field, filter using an id predicate and
--- parsing fields as Markdown.
 yamlToRefs :: PandocMonad m
            => (Text -> Bool)
            -> ReaderOptions
@@ -127,9 +120,6 @@ yamlToRefs idpred opts mbfp bstr = do
 
 
 
---
--- Constants and data structure definitions
---
 
 isBulletListMarker :: Char -> Bool
 isBulletListMarker '*' = True
@@ -146,11 +136,7 @@ isHruleChar _   = False
 setextHChars :: [Char]
 setextHChars = "=-"
 
---
--- auxiliary functions
---
 
--- | Succeeds when we're in list context.
 inList :: PandocMonad m => MarkdownParser m ()
 inList = do
   ctx <- stateParserContext <$> getState
@@ -181,7 +167,6 @@ nonindentSpaces = do
   n <- skipNonindentSpaces
   return $ T.replicate n " "
 
--- returns number of spaces parsed
 skipNonindentSpaces :: PandocMonad m => MarkdownParser m Int
 skipNonindentSpaces = do
   tabStop <- getOption readerTabStop
@@ -215,9 +200,21 @@ litBetweenNoSpace op cl = try $ do
   char op
   mconcat <$> (manyTill litCharNoSpace (char cl))
 
--- | Parse a sequence of elements between square brackets,
--- including between balanced pairs of square brackets.
--- Skip brackets in standard inline escapes, code, raw HTML or LaTeX.
+scriptInlines :: PandocMonad m => Char -> MarkdownParser m (F Inlines)
+scriptInlines delimiter = do
+  sourcepos <- extensionEnabled Ext_sourcepos <$> getOption readerExtensions
+  if sourcepos
+     then do
+       sources <- try $ do
+         char delimiter
+         pieces <- manyTill ((,) <$> getPosition <*> litCharNoSpace)
+                            (lookAhead (char delimiter))
+         end <- getPosition
+         char delimiter
+         return $ Sources (pieces ++ [(end, "")])
+       parseFromPositionedSources inlines sources
+     else litBetweenNoSpace delimiter delimiter >>= parseFromString inlines
+
 inBalancedBrackets :: PandocMonad m
                    => MarkdownParser m (F a)
                    -> MarkdownParser m (F a)
@@ -225,8 +222,6 @@ inBalancedBrackets innerParser = try $ do
   char '['
   bracketed <- positionedInput
   (_, raw) <- withRaw (go 1)
-  -- Reparse the bracketed text from the input itself, so its nodes keep their
-  -- source positions.
   parseFromPositionedSources innerParser $
     takeSources (T.length (stripBracket raw)) bracketed
   where stripBracket t = case T.unsnoc t of
@@ -249,7 +244,6 @@ inBalancedBrackets innerParser = try $ do
           <|>
           (satisfy (/= '\n') >> go openBrackets)
 
--- | The first @n@ characters of @sources@, with their source positions.
 takeSources :: Int -> Sources -> Sources
 takeSources n (Sources chunks) = Sources (go n chunks)
   where
@@ -259,10 +253,6 @@ takeSources n (Sources chunks) = Sources (go n chunks)
       | T.length t >= k = [(pos, T.take k t)]
       | otherwise = (pos, t) : go (k - T.length t) rest
 
--- | The rest of the input, with the first chunk at the current position. A
--- chunk's stored position is where the chunk began, so a partly read chunk
--- takes the current position; a fully read one is dropped, and the next chunk,
--- not yet read, keeps its own.
 positionedInput :: PandocMonad m => MarkdownParser m Sources
 positionedInput = do
   pos <- getPosition
@@ -271,7 +261,6 @@ positionedInput = do
     (_, t) : rest | not (T.null t) -> Sources ((pos, t) : rest)
     chunks -> Sources (dropWhile (T.null . snd) chunks)
 
--- | 'dropBrackets' for positioned source: the text between @[@ and @]@.
 dropBracketSources :: Sources -> Sources
 dropBracketSources sources =
   let opened = case unSources sources of
@@ -283,7 +272,6 @@ dropBracketSources sources =
         then takeSources (T.length text - 1) opened
         else opened
 
--- | Like 'P.parseFromString', but the text keeps its source positions.
 parseFromPositionedSources :: PandocMonad m
                            => MarkdownParser m a
                            -> Sources
@@ -300,7 +288,6 @@ parseFromPositionedSources parser sources = do
   setPosition oldPos
   return result
 
--- | Parse without the sourcepos extension, so no source position is reported.
 withoutSourcePos :: PandocMonad m => MarkdownParser m a -> MarkdownParser m a
 withoutSourcePos parser = do
   extensions <- getOption readerExtensions
@@ -311,10 +298,6 @@ withoutSourcePos parser = do
   setExtensions extensions
   return result
 
--- A text re-parse starts at line 1, column 1 of a chunk, not at the text's place
--- in the document, so the nodes it returns carry no source positions. A
--- re-parse that keeps positions goes through 'parseFromPositionedSources' or
--- 'parseFromSources''.
 parseFromString :: PandocMonad m
                 => MarkdownParser m a -> Text -> MarkdownParser m a
 parseFromString parser = withoutSourcePos . P.parseFromString parser
@@ -323,9 +306,6 @@ parseFromString' :: PandocMonad m
                  => MarkdownParser m a -> Text -> MarkdownParser m a
 parseFromString' parser = withoutSourcePos . P.parseFromString' parser
 
---
--- document structure
---
 
 rawTitleBlockLine :: PandocMonad m => MarkdownParser m Text
 rawTitleBlockLine = do
@@ -392,7 +372,6 @@ yamlMetaBlock' :: PandocMonad m => MarkdownParser m (F Blocks)
 yamlMetaBlock' = do
   guardEnabled Ext_yaml_metadata_block
   newMetaF <- yamlMetaBlock (fmap B.toMetaValue <$> parseBlocks)
-  -- Since `<>` is left-biased, existing values are not touched:
   updateState $ \st -> st{ stateMeta' = stateMeta' st <> newMetaF }
   return mempty
 
@@ -429,7 +408,6 @@ parseMarkdown = do
   reportLogMessages
   return doc
 
--- check for notes with no corresponding note references
 checkNotes :: PandocMonad m => MarkdownParser m ()
 checkNotes = do
   st <- getState
@@ -474,9 +452,6 @@ referenceKey = try $ do
   let key = toKey raw
   case M.lookup key oldkeys of
     Just (t,a) | not (t == target && a == attr') ->
-      -- We don't warn on two duplicate keys if the targets are also
-      -- the same. This can happen naturally with --reference-location=block
-      -- or section. See #3701.
       logMessage $ DuplicateLinkReference raw pos
     _ -> return ()
   updateState $ \s -> s { stateKeys = M.insert key (target, attr') oldkeys }
@@ -487,7 +462,6 @@ referenceTitle = try $ do
   skipSpaces >> optional newline >> skipSpaces
   quotedTitle '"' <|> quotedTitle '\'' <|> charsInBalanced '(' ')' litChar
 
--- A link title in quotes
 quotedTitle :: PandocMonad m => Char -> MarkdownParser m Text
 quotedTitle c = try $ do
   char c
@@ -497,9 +471,6 @@ quotedTitle c = try $ do
   let nestedChunk = (\x -> (c `T.cons` x) `T.snoc` c) <$> quotedTitle c
   T.unwords . T.words . T.concat <$> manyTill (nestedChunk <|> regChunk) pEnder
 
--- | PHP Markdown Extra style abbreviation key.  Currently
--- we just skip them, since Pandoc doesn't have an element for
--- an abbreviation.
 abbrevKey :: PandocMonad m => MarkdownParser m (F Blocks)
 abbrevKey = do
   guardEnabled Ext_abbreviations
@@ -568,9 +539,6 @@ noteBlock = do
                              stateInNote = False }
      return mempty
 
---
--- parsing blocks
---
 
 parseBlocks :: PandocMonad m => MarkdownParser m (F Blocks)
 parseBlocks = mconcat <$> manyTill block eof
@@ -581,8 +549,6 @@ block = do
   res <- choice [ mempty <$ blanklines
                , codeBlockFenced
                , yamlMetaBlock'
-               -- note: bulletList needs to be before header because of
-               -- the possibility of empty list items: -
                , bulletList
                , divHtml
                , divFenced
@@ -608,8 +574,6 @@ block = do
   sourcepos <- extensionEnabled Ext_sourcepos <$> getOption readerExtensions
   if sourcepos
      then do
-       -- CommonMark's sourcepos reader also uses Div wrappers for blocks
-       -- without attributes. Keep the wrapper out of empty parser results.
        return $ fmap (\bs ->
          if null (B.toList bs)
             then bs
@@ -623,14 +587,6 @@ sourceRange start end =
   T.pack (show (sourceLine end)) <> ":" <>
   T.pack (show (sourceColumn end))
 
--- Like htmlBlock for standalone HTML tags, this block parser keeps unindented
--- Jinja/Markdoc tags, comments, and variables and HTML comments that stand alone
--- on their lines outside adjacent lists and tables. A tag may span lines: its
--- opening line holds no closing delimiter, and it ends at the first line that
--- ends with one, with no blank line or other closing delimiter before that. An
--- indented tag line stays a continuation of the enclosing block. The authored
--- lines are retained. htmlBlock precedes this parser, so an HTML comment it
--- accepts stays an html RawBlock.
 flowmarkTagBlock :: PandocMonad m => MarkdownParser m (F Blocks)
 flowmarkTagBlock = try $ do
   guardEnabled Ext_flowmark_tags
@@ -655,9 +611,6 @@ flowmarkTagBlock = try $ do
       return (middle ++ [lastLine])
   return $ return $ B.rawBlock "flowmark-tag" (T.intercalate "\n" (first : rest))
 
---
--- header blocks
---
 
 header :: PandocMonad m => MarkdownParser m (F Blocks)
 header = setextHeader <|> atxHeader <?> "header"
@@ -673,7 +626,7 @@ atxHeader :: PandocMonad m => MarkdownParser m (F Blocks)
 atxHeader = try $ do
   level <- fmap length (atxChar >>= many1 . char)
   notFollowedBy $ guardEnabled Ext_fancy_lists >>
-                  (char '.' <|> char ')') -- this would be a list
+                  (char '.' <|> char ')')
   guardDisabled Ext_space_in_atx_header <|> notFollowedBy nonspaceChar
   skipSpaces
   (text, raw) <- withRaw $ do
@@ -721,8 +674,6 @@ mmdHeaderIdentifier = do
 
 setextHeader :: PandocMonad m => MarkdownParser m (F Blocks)
 setextHeader = try $ do
-  -- This lookahead prevents us from wasting time parsing Inlines
-  -- unless necessary -- it gives a significant performance boost.
   lookAhead $ anyLine >> many1 (oneOf setextHChars) >> blankline
   skipSpaces
   (text, raw) <- withRaw $ do
@@ -747,14 +698,11 @@ registerImplicitHeader raw attr@(ident, _, _)
   | T.null raw = return ()
   | otherwise = do
       let key = toKey $ "[" <> raw <> "]"
-      updateState $ \s ->  -- don't override existing headers
+      updateState $ \s ->
         s { stateHeaderKeys = M.insertWith (\_new old -> old)
                                      key (("#" <> ident,""), attr)
                                      (stateHeaderKeys s) }
 
---
--- hrule block
---
 
 hrule :: PandocMonad m => ParsecT Sources st m (F Blocks)
 hrule = try $ do
@@ -766,9 +714,6 @@ hrule = try $ do
   optional blanklines
   return $ return B.horizontalRule
 
---
--- code blocks
---
 
 indentedLine :: PandocMonad m => MarkdownParser m Text
 indentedLine = indentSpaces >> anyLineNewline
@@ -804,7 +749,7 @@ identifier = do
 identifierAttr :: PandocMonad m => MarkdownParser m (Attr -> Attr)
 identifierAttr = try $ do
   char '#'
-  result <- T.pack <$> many1 (alphaNum <|> oneOf "-_:.") -- see #7920
+  result <- T.pack <$> many1 (alphaNum <|> oneOf "-_:.")
   return $ \(_,cs,kvs) -> (result,cs,kvs)
 
 classAttr :: PandocMonad m => MarkdownParser m (Attr -> Attr)
@@ -876,7 +821,6 @@ codeBlockFenced = try $ do
           Left syn   -> B.rawBlock syn contents
           Right attr -> B.codeBlockWith attr contents
 
--- correctly handle github language identifiers
 toLanguageId :: Text -> Text
 toLanguageId = T.toLower . go
   where go "c++"         = "cpp"
@@ -921,7 +865,6 @@ lhsCodeBlockBirdWith c = try $ do
   pos <- getPosition
   when (sourceColumn pos /= 1) $ Prelude.fail "Not in first column"
   lns <- many1 $ birdTrackLine c
-  -- if (as is normal) there is always a space after >, drop it
   let lns' = if all (\ln -> T.null ln || T.head ln == ' ') lns
                 then map (T.drop 1) lns
                 else lns
@@ -931,13 +874,9 @@ lhsCodeBlockBirdWith c = try $ do
 birdTrackLine :: PandocMonad m => Char -> ParsecT Sources st m Text
 birdTrackLine c = try $ do
   char c
-  -- allow html tags on left margin:
   when (c == '<') $ notFollowedBy letter
   anyLine
 
---
--- block quotes
---
 
 emailBlockQuoteStart :: PandocMonad m => MarkdownParser m Char
 emailBlockQuoteStart = try $ skipNonindentSpaces >> char '>' <* optional (char ' ')
@@ -976,7 +915,6 @@ blockQuote = do
                 _ -> pure (Nothing, raw)
           _ -> pure (Nothing, raw))
       <|> pure (Nothing, raw)
-  -- parse the extracted block, which may contain various block elements:
   let quoteSources = Sources $
         [(pos, line <> "\n") | (pos, line) <- raw'] ++
         case reverse raw' of
@@ -991,15 +929,12 @@ blockQuote = do
           . (B.divWith ("", ["title"], []) (B.para (B.str (T.toTitle alert))) <>))
            <$> contents
 
---
--- list blocks
---
 
 bulletListStart :: PandocMonad m => MarkdownParser m ()
 bulletListStart = try $ do
-  optional newline -- if preceded by a Plain block in a list context
+  optional newline
   skipNonindentSpaces
-  notFollowedBy' (() <$ hrule)     -- because hrules start out just like lists
+  notFollowedBy' (() <$ hrule)
   satisfy isBulletListMarker
   gobbleSpaces 1 <|> () <$ lookAhead newline
   try (gobbleAtMostSpaces 3 >> notFollowedBy spaceChar) <|> return ()
@@ -1008,9 +943,9 @@ orderedListStart :: PandocMonad m
                  => Maybe (ListNumberStyle, ListNumberDelim)
                  -> MarkdownParser m (Int, ListNumberStyle, ListNumberDelim)
 orderedListStart mbstydelim = try $ do
-  optional newline -- if preceded by a Plain block in a list context
+  optional newline
   skipNonindentSpaces
-  notFollowedBy $ string "p." >> spaceChar >> digit  -- page number
+  notFollowedBy $ string "p." >> spaceChar >> digit
   (do guardDisabled Ext_fancy_lists
       start <- many1Char digit >>= safeRead
       char '.'
@@ -1024,8 +959,6 @@ orderedListStart mbstydelim = try $ do
                orderedListMarker sty delim)
           mbstydelim
        gobbleSpaces 1 <|> () <$ lookAhead newline
-       -- if it could be an abbreviated first name,
-       -- insist on more than one space
        when (delim == Period && (style == UpperAlpha ||
             (style == UpperRoman &&
              num `elem` [1, 5, 10, 50, 100, 500, 1000]))) $
@@ -1051,9 +984,8 @@ listLine continuationIndent = try $ do
   line <- anyLine
   return (pos, line)
 
--- parse raw text for one list item, excluding start marker and continuations
 rawListItem :: PandocMonad m
-            => Bool -- four space rule
+            => Bool
             -> MarkdownParser m a
             -> MarkdownParser m (Sources, Int)
 rawListItem fourSpaceRule start = try $ do
@@ -1077,9 +1009,6 @@ rawListItem fourSpaceRule start = try $ do
         [(blankPos, blanks) | not (T.null blanks)]
   return (result, continuationIndent)
 
--- continuation of a list item - indented and separated by blankline
--- or (in compact lists) endline.
--- note: nested lists are parsed as continuations
 listContinuation :: PandocMonad m => Int -> MarkdownParser m Sources
 listContinuation continuationIndent = try $ do
   x <- try $ do
@@ -1105,8 +1034,6 @@ listContinuation continuationIndent = try $ do
   return $ Sources $ (x:xs) ++
     [(blankPos, blanks) | not (T.null blanks)]
 
--- Variant of blanklines that doesn't require blank lines
--- before a fence or eof.
 blanklines' :: PandocMonad m => MarkdownParser m Text
 blanklines' = blanklines <|> try checkDivCloser
   where checkDivCloser = do
@@ -1130,19 +1057,15 @@ notFollowedByHtmlCloser = do
         Nothing -> return ()
 
 listItem :: PandocMonad m
-         => Bool -- four-space rule
+         => Bool
          -> MarkdownParser m a
          -> MarkdownParser m (F Blocks)
 listItem fourSpaceRule start = try $ do
-  -- parsing with ListItemState forces markers at beginning of lines to
-  -- count as list item markers, even if not separated by blank space.
-  -- see definition of "endline"
   state <- getState
   let oldContext = stateParserContext state
   setState $ state {stateParserContext = ListItemState}
   (first, continuationIndent) <- rawListItem fourSpaceRule start
   continuations <- many (listContinuation continuationIndent)
-  -- parse the extracted block, which may contain various block elements:
   let raw = mconcat (first:continuations)
   contents <- parseFromSources' parseBlocks raw
   updateState (\st -> st {stateParserContext = oldContext})
@@ -1174,7 +1097,6 @@ bulletList = do
   items <- fmap sequence $ many1 $ listItem fourSpaceRule bulletListStart
   return $ B.bulletList <$> fmap compactify items
 
--- definition lists
 
 defListStart :: PandocMonad m => MarkdownParser m ()
 defListStart = do
@@ -1208,14 +1130,10 @@ definitionList = try $ do
   guardEnabled Ext_definition_lists
   lookAhead (anyLine >>
              optional (blankline >> notFollowedBy (Control.Monad.void table)) >>
-             -- don't capture table caption as def list!
              defListStart)
   items <- fmap sequence $ many1 definitionListItem
   return $ B.definitionList <$> items
 
---
--- paragraph block
---
 
 para :: PandocMonad m => MarkdownParser m (F Blocks)
 para = try $ do
@@ -1228,7 +1146,6 @@ para = try $ do
             | extensionEnabled Ext_implicit_figures exts
             , not (null figCaption) -> do
                 implicitFigure attr (B.fromList figCaption) src tit
-          -- The image alone in its paragraph, in its source-position wrapper.
           [Span spanAttr [Image attr figCaption (src, tit)]]
             | isSourcePosAttr spanAttr
             , extensionEnabled Ext_implicit_figures exts
@@ -1248,7 +1165,6 @@ para = try $ do
               <|> (guardDisabled Ext_blank_before_header
                    <* lookAhead header)
               <|> (guardEnabled Ext_lists_without_preceding_blankline
-                    -- Avoid creating a paragraph in a nested list.
                     <* notFollowedBy' (inList <* listStart))
               <|> do guardEnabled Ext_native_divs
                      inHtmlBlock <- stateInHtmlBlock <$> getState
@@ -1281,9 +1197,6 @@ implicitFigure (ident, classes, attribs) capt url title =
       figbody = B.plain $ B.imageWith ("", classes, attribs') url title alt
   in B.figureWith figattr caption figbody
 
---
--- raw html
---
 
 htmlElement :: PandocMonad m => MarkdownParser m Text
 htmlElement = rawVerbatimBlock
@@ -1344,14 +1257,12 @@ rawTeXBlock = do
   return $ case B.toList result of
                 [RawBlock _ cs]
                   | T.all (\c -> c == ' ' || c == '\t' || c == '\n') cs -> return mempty
-                -- don't create a raw block for suppressed macro defs
                 _ -> return result
 
 rawHtmlBlocks :: PandocMonad m => MarkdownParser m (F Blocks)
 rawHtmlBlocks = do
   (TagOpen tagtype _, raw) <- htmlTag isBlockTag
   let selfClosing = "/>" `T.isSuffixOf` raw
-  -- we don't want '<td>    text' to be a code block:
   skipMany spaceChar
   tabStop <- getOption readerTabStop
   indentlevel <- option 0 $
@@ -1359,9 +1270,6 @@ rawHtmlBlocks = do
                     sum <$> many ( (1 <$ char ' ')
                                    <|>
                                    (tabStop <$ char '\t') )
-  -- try to find closing tag
-  -- we set stateInHtmlBlock so that closing tags that can be either block or
-  -- inline will not be parsed as inline tags
   oldInHtmlBlock <- stateInHtmlBlock <$> getState
   updateState $ \st -> st{ stateInHtmlBlock = Just tagtype }
   let closer = htmlTag (~== TagClose tagtype)
@@ -1385,16 +1293,12 @@ rawHtmlBlocks = do
   updateState $ \st -> st{ stateInHtmlBlock = oldInHtmlBlock }
   return result
 
--- remove markdown="1" attribute
 stripMarkdownAttribute :: Text -> Text
 stripMarkdownAttribute s = renderTags' $ map filterAttrib $ parseTags s
   where filterAttrib (TagOpen t as) = TagOpen t
                                         [(k,v) | (k,v) <- as, k /= "markdown"]
         filterAttrib              x = x
 
---
--- line block
---
 
 lineBlock :: PandocMonad m => MarkdownParser m (F Blocks)
 lineBlock = do
@@ -1404,12 +1308,7 @@ lineBlock = do
               mapM (parseFromString' (trimInlinesF <$> inlines))
     return $ B.lineBlock <$> sequence lines'
 
---
--- Tables
---
 
--- Parse a dashed line with optional trailing spaces; return its length
--- and the length including trailing space.
 dashedLine :: PandocMonad m
            => Char
            -> ParsecT Sources st m (Int, Int)
@@ -1420,10 +1319,8 @@ dashedLine ch = do
       lengthSp     = length sp
   return (lengthDashes, lengthDashes + lengthSp)
 
--- Parse a table header with dashed lines of '-' preceded by
--- one (or zero) line of text.
 simpleTableHeader :: PandocMonad m
-                  => Bool  -- ^ Headerless table
+                  => Bool
                   -> MarkdownParser m (F [[Blocks]], [Alignment], [Int])
 simpleTableHeader headless = try $ do
   rawContent  <- if headless
@@ -1434,7 +1331,6 @@ simpleTableHeader headless = try $ do
   newline
   let (lengths, lines') = unzip dashes
   let indices  = scanl (+) (T.length initSp) lines'
-  -- If no header, calculate alignment on basis of first row of text
   rawHeads <- fmap (drop 1 . splitTextByIndices (init indices)) $
               if headless
                  then lookAhead anyLine
@@ -1448,9 +1344,6 @@ simpleTableHeader headless = try $ do
             mapM (parseFromString' (mconcat <$> many plain).trim) rawHeads'
   return (fmap (:[]) heads, aligns, indices)
 
--- Returns an alignment type for a table, based on a list of strings
--- (the rows of the column header) and a number (the length of the
--- dashed line under the rows.
 alignType :: [Text]
           -> Int
           -> Alignment
@@ -1467,15 +1360,12 @@ alignType strLst len =
         (True,  True)  -> AlignCenter
         (False, False) -> AlignDefault
 
--- Parse a table footer - dashed lines followed by blank line.
 tableFooter :: PandocMonad m => MarkdownParser m Text
 tableFooter = try $ skipNonindentSpaces >> many1 (dashedLine '-') >> blanklines'
 
--- Parse a table separator - dashed line.
 tableSep :: PandocMonad m => MarkdownParser m Char
 tableSep = try $ skipNonindentSpaces >> many1 (dashedLine '-') >> char '\n'
 
--- Parse a raw line and split it into chunks by indices.
 rawTableLine :: PandocMonad m
              => [Int]
              -> MarkdownParser m [Text]
@@ -1484,14 +1374,12 @@ rawTableLine indices = do
   line <- anyLine
   return $ map trim $ drop 1 $ splitTextByIndices (init indices) line
 
--- Parse a table line and return a list of lists of blocks (columns).
 tableLine :: PandocMonad m
           => [Int]
           -> MarkdownParser m (F [Blocks])
 tableLine indices = rawTableLine indices >>=
   fmap sequence . mapM (parseFromString' (mconcat <$> many plain))
 
--- Parse a multiline table row and return a list of blocks (columns).
 multilineRow :: PandocMonad m
              => [Int]
              -> MarkdownParser m (F [Blocks])
@@ -1500,8 +1388,6 @@ multilineRow indices = do
   let cols = map T.unlines $ transpose colLines
   fmap sequence $ mapM (parseFromString' (mconcat <$> many plain)) cols
 
--- Parses a table caption:  inlines beginning with 'Table:'
--- and followed by blank lines.
 tableCaption :: PandocMonad m => MarkdownParser m (F Inlines, Attr)
 tableCaption = do
   guardEnabled Ext_table_captions
@@ -1516,9 +1402,8 @@ tableCaption = do
     blanklines
     pure (ils, attr)
 
--- Parse a simple table with '---' header and one line per row.
 simpleTable :: PandocMonad m
-            => Bool  -- ^ Headerless table
+            => Bool
             -> MarkdownParser m (F TableComponents)
 simpleTable headless = do
   tableComponents <-
@@ -1526,26 +1411,21 @@ simpleTable headless = do
               (simpleTableHeader headless) tableLine
               (return ())
               (if headless then tableFooter else tableFooter <|> blanklines')
-  -- All columns in simple tables have default widths.
   let useDefaultColumnWidths tc =
         let cs' = map (Bifunctor.second (const ColWidthDefault)) $
                    tableColSpecs tc
         in tc {tableColSpecs = cs'}
   return $ useDefaultColumnWidths <$> tableComponents
 
--- Parse a multiline table:  starts with row of '-' on top, then header
--- (which may be multiline), then the rows,
--- which may be multiline, separated by blank lines, and
--- ending with a footer (dashed line followed by blank line).
 multilineTable :: PandocMonad m
-               => Bool -- ^ Headerless table
+               => Bool
                -> MarkdownParser m (F TableComponents)
 multilineTable headless =
   tableWith' NormalizeHeader (multilineTableHeader headless)
              multilineRow blanklines tableFooter
 
 multilineTableHeader :: PandocMonad m
-                     => Bool -- ^ Headerless table
+                     => Bool
                      -> MarkdownParser m (F [[Blocks]], [Alignment], [Int])
 multilineTableHeader headless = try $ do
   unless headless $
@@ -1558,8 +1438,6 @@ multilineTableHeader headless = try $ do
   newline
   let (lengths, lines') = unzip dashes
   let indices  = scanl (+) (T.length initSp) lines'
-  -- compensate for the fact that intercolumn spaces are
-  -- not included in the last index:
   let indices' = case reverse indices of
                       []     -> []
                       (x:xs) -> reverse (x+1:xs)
@@ -1577,17 +1455,9 @@ multilineTableHeader headless = try $ do
             mapM (parseFromString' (mconcat <$> many plain).trim) rawHeads
   return (fmap (:[]) heads, aligns, indices')
 
--- Parse a grid table:  starts with row of '-' on top, then header
--- (which may be grid), then the rows,
--- which may be grid, separated by blank lines, and
--- ending with a footer (dashed line followed by blank line).
 gridTable :: PandocMonad m
           => MarkdownParser m (F TableComponents)
 gridTable = try $ do
-  -- Like other block-level constructs, a grid table may be indented by
-  -- up to three spaces.  The underlying grid-table parser expects the
-  -- table to begin at the left margin, so strip a uniform indentation
-  -- from every line before handing it off.
   indent <- T.length <$> lookAhead nonindentSpaces
   if indent == 0
      then gridTableWithCellParser NormalizeHeader parseGridCell
@@ -1602,8 +1472,6 @@ gridTable = try $ do
        parseFromSources' (gridTableWithCellParser NormalizeHeader parseGridCell)
                          rawTable
 
--- The grid table parser returns cell text without its source coordinates, so
--- cell blocks carry no source positions ('parseFromString'').
 parseGridCell :: PandocMonad m => Text -> MarkdownParser m (F Blocks)
 parseGridCell = parseFromString' parseBlocks
 
@@ -1614,7 +1482,6 @@ pipeBreak = try $ do
   first <- pipeTableHeaderPart
   rest <- many $ sepPipe *> pipeTableHeaderPart
   closePipe <- (True <$ char '|') <|> return False
-  -- at least one pipe needed for a one-column table:
   guard $ not (null rest && not (openPipe || closePipe))
   blankline
   return $ unzip (first:rest)
@@ -1634,7 +1501,6 @@ pipeTable = try $ do
   let lines'' = map (take numcols) lines'
   let lineWidths = map (sum . map (realLength . snd)) (heads' : lines'')
   columns <- getOption readerColumns
-  -- add numcols + 1 for the pipes themselves
   let widths = if maximumBounded (sum seplengths : lineWidths) + (numcols + 1)
                   > columns
                   then map (\len ->
@@ -1649,9 +1515,6 @@ pipeTable = try $ do
   return $ located <$>
     (toTableComponents' NormalizeHeader aligns widths <$> fmap (:[]) headCells <*> rows)
 
--- | Give each pipe table cell the source range of its raw text between the
--- pipes, as a @data-pos@ attribute. Cells past the column count have no node,
--- so the authored text outside every cell range is the text the table drops.
 locatePipeCells :: [(SourcePos, Text)] -> [[(SourcePos, Text)]]
                 -> TableComponents -> TableComponents
 locatePipeCells heads rows (TableComponents attr capt specs th bodies foot) =
@@ -1673,20 +1536,17 @@ sepPipe = try $ do
   char '|' <|> char '+'
   notFollowedBy blankline
 
--- parse a row, returning raw cell contents
 pipeTableRow :: PandocMonad m => MarkdownParser m [(SourcePos, Text)]
 pipeTableRow = try $ do
   scanForPipe
   skipMany spaceChar
   openPipe <- (True <$ char '|') <|> return False
-  -- split into cells
   let chunk = void (code <|> math <|> rawHtmlInline <|>
                     escapedChar <|> rawLaTeXInline')
        <|> void (noneOf "|\n\r")
   cells <- ((,) <$> getPosition <*> (snd <$> withRaw (many chunk)))
            `sepBy1` char '|'
   closePipe <- (True <$ char '|') <|> return False
-  -- at least one pipe needed for a one-column table:
   guard $ not (length cells == 1 && not (openPipe || closePipe))
   blankline
   return cells
@@ -1712,7 +1572,6 @@ pipeTableHeaderPart = try $ do
       (Nothing,Just _)  -> AlignRight
       (Just _,Just _)   -> AlignCenter, len)
 
--- Succeed only if current line contains a pipe.
 scanForPipe :: PandocMonad m => ParsecT Sources st m ()
 scanForPipe = do
   Sources inps <- getInput
@@ -1747,9 +1606,6 @@ table = try $ do
     return $ B.tableWith attr
                 (B.simpleCaption $ B.plain caption') colspecs th tb tf
 
---
--- inline
---
 
 inlines :: PandocMonad m => MarkdownParser m (F Inlines)
 inlines = mconcat <$> many inline
@@ -1827,14 +1683,14 @@ escapedNewline = do
   guardEnabled Ext_escaped_line_breaks
   try $ do
     char '\\'
-    lookAhead (char '\n') -- don't consume the newline (see #3730)
+    lookAhead (char '\n')
     return $ return B.linebreak
 
 escapedChar :: PandocMonad m => MarkdownParser m (F Inlines)
 escapedChar = do
   result <- escapedChar'
   case result of
-       ' ' -> return $ return $ B.str "\160" -- "\ " is a nonbreaking space
+       ' ' -> return $ return $ B.str "\160"
        _   -> return $ return $ B.str $ T.singleton result
 
 ltSign :: PandocMonad m => MarkdownParser m (F Inlines)
@@ -1844,11 +1700,6 @@ ltSign = do
   char '<'
   return $ return $ B.str "<"
 
--- Note that if the citations extension is enabled, example refs will be
--- parsed as citations, and handled by a clause in the parser for citations,
--- since we won't know whether we have an example ref until the
--- whole document has been parsed.  But we need this parser
--- here in case citations is disabled.
 exampleRef :: PandocMonad m => MarkdownParser m (F Inlines)
 exampleRef = do
   guardEnabled Ext_example_lists
@@ -1873,7 +1724,6 @@ symbol = do
                      char '\\')
   return $ return $ B.str $! T.singleton result
 
--- parses inline code, between n `s and n `s
 code :: PandocMonad m => MarkdownParser m (F Inlines)
 code = try $ do
   starts <- many1 (char '`')
@@ -1905,14 +1755,10 @@ math =  (return . B.displayMath <$> (mathDisplay >>= applyMacros))
                (guardEnabled Ext_smart *> (return <$> apostrophe)
                 <* notFollowedBy (space <|> satisfy isPunctuation))
 
--- Parses material enclosed in *s, **s, _s, or __s.
--- Designed to avoid backtracking.
 enclosure :: PandocMonad m
           => Char
           -> MarkdownParser m (F Inlines)
 enclosure c = do
-  -- we can't start an enclosure with _ if after a string and
-  -- the intraword_underscores extension is enabled:
   guardDisabled Ext_intraword_underscores
     <|> guard (c == '*')
     <|> (guard =<< notAfterString)
@@ -1932,10 +1778,6 @@ ender c n = try $ do
     <|> guardDisabled Ext_intraword_underscores
     <|> notFollowedBy alphaNum
 
--- Parse inlines til you hit one c or a sequence of two cs.
--- If one c, emit emph and then parse two.
--- If two cs, emit strong and then parse one.
--- Otherwise, emit ccc then the results.
 three :: PandocMonad m => Char -> MarkdownParser m (F Inlines)
 three c = do
   contents <- mconcat <$> many (notFollowedBy (ender c 1) >> inline)
@@ -1944,8 +1786,6 @@ three c = do
     <|> (ender c 1 >> updateLastStrPos >> two c (B.emph <$> contents))
     <|> return (return (B.str $ T.pack [c,c,c]) <> contents)
 
--- Parse inlines til you hit two c's, and emit strong.
--- If you never do hit two cs, emit ** plus inlines parsed.
 two :: PandocMonad m => Char -> F Inlines -> MarkdownParser m (F Inlines)
 two c prefix' = do
   contents <- mconcat <$> many (try $ notFollowedBy (ender c 2) >> inline)
@@ -1953,8 +1793,6 @@ two c prefix' = do
                 return (B.strong <$> (prefix' <> contents)))
     <|> return (return (B.str $ T.pack [c,c]) <> (prefix' <> contents))
 
--- Parse inlines til you hit a c, and emit emph.
--- If you never hit a c, emit * plus inlines parsed.
 one :: PandocMonad m => Char -> F Inlines -> MarkdownParser m (F Inlines)
 one c prefix' = do
   contents <- mconcat <$> many (  (notFollowedBy (ender c 1) >> inline)
@@ -1967,7 +1805,6 @@ one c prefix' = do
 strongOrEmph :: PandocMonad m => MarkdownParser m (F Inlines)
 strongOrEmph =  enclosure '*' <|> enclosure '_'
 
--- | Parses a list of inlines between start and end delimiters.
 inlinesBetween :: PandocMonad m
                => (Show b)
                => MarkdownParser m a
@@ -1999,7 +1836,7 @@ superscript = do
       where
         regularSuperscript = do
           guardEnabled Ext_superscript
-          litBetweenNoSpace '^' '^' >>= parseFromString inlines
+          scriptInlines '^'
         mmdShortSuperscript = try $ do
           guardEnabled Ext_short_subsuperscripts
           char '^'
@@ -2012,7 +1849,7 @@ subscript = do
       where
         regularSubscript = do
           guardEnabled Ext_subscript
-          litBetweenNoSpace '~' '~' >>= parseFromString inlines
+          scriptInlines '~'
         mmdShortSubscript = try $ do
           guardEnabled Ext_short_subsuperscripts
           char '~'
@@ -2039,9 +1876,6 @@ str = do
       if result `Set.member` abbrevs
          then try (do ils <- whitespace
                       notFollowedBy (() <$ cite <|> () <$ note)
-                      -- ?? lookAhead alphaNum
-                      -- replace space after with nonbreaking space
-                      -- if softbreak, move before abbrev if possible (#4635)
                       return $ do
                         ils' <- ils
                         case B.toList ils' of
@@ -2052,17 +1886,15 @@ str = do
          else return (return $! B.str result))
      <|> return (return $! B.str result)
 
--- an endline character that can be treated as a space, not a structural break
 endline :: PandocMonad m => MarkdownParser m (F Inlines)
 endline = try $ do
   newline
   notFollowedBy blankline
   getState >>= guard . stateAllowLineBreaks
-  -- parse potential list-starts differently if in a list:
   notFollowedBy (inList >> listStart)
   guardDisabled Ext_lists_without_preceding_blankline <|> notFollowedBy listStart
   guardEnabled Ext_blank_before_blockquote <|> notFollowedBy emailBlockQuoteStart
-  guardEnabled Ext_blank_before_header <|> (notFollowedBy . char =<< atxChar) -- atx header
+  guardEnabled Ext_blank_before_header <|> (notFollowedBy . char =<< atxChar)
   guardDisabled Ext_backtick_code_blocks <|>
      notFollowedBy (() <$ (lookAhead (char '`') >> codeBlockFenced))
   notFollowedByHtmlCloser
@@ -2072,17 +1904,12 @@ endline = try $ do
     <|> (guardEnabled Ext_ignore_line_breaks >> return mempty)
     <|> (skipMany spaceChar >> return (return B.softbreak))
 
---
--- links
---
 
--- a reference label for a link
 reference :: PandocMonad m => MarkdownParser m (F Inlines, Text)
 reference = do
   guardDisabled Ext_footnotes <|> notFollowedBy' noteMarker
   withRaw $ trimInlinesF <$> inBalancedBrackets inlines
 
--- source for a link, with optional title
 source :: PandocMonad m => MarkdownParser m (Text, Text)
 source = do
   char '('
@@ -2128,8 +1955,6 @@ wikilink constructor = do
   try $ do
     string "[[" *> notFollowedBy' (char '[')
     raw <- many1TillChar anyChar (try $ string "]]")
-    -- A backslash before the pipe escapes it from a pipe table cell, as in
-    -- Obsidian, so it belongs to neither the target nor the title.
     let unescape before = fromMaybe before (T.stripSuffix "\\" before)
     let (title, url) = case T.break (== '|') raw of
           (before, "") -> (before, before)
@@ -2160,9 +1985,6 @@ bracketedSpan = do
     attr <- attributes
     return $ wrapSpan attr <$> lab
 
--- | Given an @Attr@ value, this returns a function to wrap the contents
--- of a span. Handles special classes (@smallcaps@, @ul@, @underline@)
--- and uses the respective constructors to handle them.
 wrapSpan :: Attr -> Inlines -> Inlines
 wrapSpan (ident, classes, kvs) =
   let (initConst, kvs') = case lookup "style" kvs of
@@ -2199,16 +2021,12 @@ regLink constructor lab = try $ do
   !attr <- option nullAttr $ guardEnabled Ext_link_attributes >> attributes
   return $ constructor attr src' tit <$> lab
 
--- a link like [this][ref] or [this][] or [this]
 referenceLink :: PandocMonad m
               => (Attr -> Text -> Text -> Inlines -> Inlines)
               -> (F Inlines, Text)
               -> MarkdownParser m (F Inlines)
 referenceLink = referenceLinkFrom Nothing
 
--- | 'referenceLink', given the bracketed label's positioned source when the
--- caller has it, so the text shown for an unresolved reference keeps its
--- source positions.
 referenceLinkFrom :: PandocMonad m
                   => Maybe Sources
                   -> (Attr -> Text -> Text -> Inlines -> Inlines)
@@ -2283,19 +2101,12 @@ autoLink = try $ do
   getState >>= guard . stateAllowLinks
   char '<'
   (cls, (orig, src)) <- (("uri",) <$> uri) <|> (("email",) <$> emailAddress)
-  -- in rare cases, something may remain after the uri parser
-  -- is finished, because the uri parser tries to avoid parsing
-  -- final punctuation.  for example:  in `<http://hi---there>`,
-  -- the URI parser will stop before the dashes.
   extra <- fromEntities <$> manyTillChar nonspaceChar (char '>')
   attr  <- option ("", [cls], []) $ try $
             guardEnabled Ext_link_attributes >> attributes
   return $ return $ B.linkWith attr (src <> escapeURI extra) ""
                      (B.str $ orig <> extra)
 
--- | Rebase a relative path, by adding the (relative) directory
--- of the containing source position.  Absolute links and URLs
--- are untouched.
 rebasePath :: SourcePos -> Text -> Text
 rebasePath pos path = do
   let fp = sourceName pos
@@ -2317,7 +2128,7 @@ image = try $ do
     do (lab,raw) <- reference
        defaultExt <- getOption readerDefaultImageExtension
        let constructor attr' src
-             | "data:" `T.isPrefixOf` src = B.imageWith attr' src  -- see #9118
+             | "data:" `T.isPrefixOf` src = B.imageWith attr' src
              | otherwise =
                 case takeExtension (T.unpack src) of
                    "" -> B.imageWith attr' (T.pack $ addExtension (T.unpack src)
@@ -2338,9 +2149,6 @@ note = try $ do
         Nothing       -> return $ B.str $ "[^" <> ref <> "]"
         Just (_pos, contents) -> do
           st <- askF
-          -- process the note in a context that doesn't resolve
-          -- notes, to avoid infinite looping with notes inside
-          -- notes:
           let contents' = runF contents st{ stateNotes' = M.empty }
           let addCitationNoteNum c@Citation{} =
                 c{ citationNoteNum = noteNum }
@@ -2358,7 +2166,6 @@ inlineNote = do
                            , stateNoteNumber = stateNoteNumber st + 1 }
     contents <- withQuoteContext NoQuote $ inBalancedBrackets inlines
     notFollowedBy (char '(' <|> char '[' <|> ('{' <$ attributes))
-      -- ^[link](foo)^ is superscript
     updateState $ \st -> st{ stateInNote = False }
     return $ B.note . B.para <$> contents
 
@@ -2367,7 +2174,7 @@ rawLaTeXInline' = do
   guardEnabled Ext_raw_tex
   notFollowedBy' rawConTeXtEnvironment
   !s <- rawLaTeXInline
-  return $ return $ B.rawInline "tex" s -- "tex" because it might be context
+  return $ return $ B.rawInline "tex" s
 
 rawConTeXtEnvironment :: PandocMonad m => ParsecT Sources st m Text
 rawConTeXtEnvironment = try $ do
@@ -2402,8 +2209,6 @@ divHtml = do
   try $ do
     openpos <- getPosition
     (TagOpen _ attrs, _) <- htmlTag (~== TagOpen ("div" :: Text) [])
-    -- we set stateInHtmlBlock so that closing tags that can be either block
-    -- or inline will not be parsed as inline tags
     oldInHtmlBlock <- stateInHtmlBlock <$> getState
     updateState $ \st -> st{ stateInHtmlBlock = Just "div" }
     optional blanklines
@@ -2464,7 +2269,6 @@ rawHtmlInline = do
               then return mempty
               else return $ B.rawInline "html" result
 
--- Emoji
 
 emoji :: PandocMonad m => MarkdownParser m (F Inlines)
 emoji = do
@@ -2477,14 +2281,10 @@ emoji = do
       Just i -> return (return $ B.singleton i)
       Nothing -> mzero
 
--- Citations
 
 cite :: PandocMonad m => MarkdownParser m (F Inlines)
 cite = do
   guardEnabled Ext_citations
-  -- We only use stateNoteNumber for assigning citationNoteNum,
-  -- so we just assume that all citations produce notes.
-  -- citationNoteNum doesn't affect non-note styles.
   inNote <- stateInNote <$> getState
   unless inNote $
     updateState $ \st -> st{ stateNoteNumber = stateNoteNumber st + 1 }
@@ -2495,12 +2295,6 @@ cite = do
 textualCite :: PandocMonad m => MarkdownParser m (F Inlines)
 textualCite = try $ do
   (suppressAuthor, key) <- citeKey True
-  -- If this is a reference to an earlier example list item,
-  -- then don't parse it as a citation.  If the example list
-  -- item comes later, we'll parse it here and figure out in
-  -- the runF stage if it's a citation.  But it helps with
-  -- issue #6836 to filter out known example list references
-  -- at this stage, so that we don't increment stateNoteNumber.
   getState >>= guard . isNothing . M.lookup key . stateExamples
   noteNum <- stateNoteNumber <$> getState
   let first = Citation{ citationId      = key
@@ -2512,7 +2306,7 @@ textualCite = try $ do
                       , citationNoteNum = noteNum
                       , citationHash    = 0
                       }
-  (do -- parse [braced] material after author-in-text cite
+  (do
       (cs, raw) <- withRaw $
                         (fmap (first:) <$> try (spnl *> normalCite))
                     <|> bareloc first
@@ -2521,7 +2315,6 @@ textualCite = try $ do
               | otherwise      = B.space
       lab <- parseFromString' inlines $ dropBrackets raw'
       fallback <- referenceLink B.linkWith (lab,raw')
-      -- undo any incrementing of stateNoteNumber from last step:
       updateState $ \st -> st{ stateNoteNumber = noteNum }
       return $ do
         fallback' <- fallback
@@ -2530,7 +2323,7 @@ textualCite = try $ do
           case B.toList fallback' of
             Link{}:_ -> B.cite [first] (B.str $ "@" <> key) <> spc <> fallback'
             _        -> B.cite cs' (B.text $ "@" <> key <> " " <> raw))
-    <|> -- no braced material
+    <|>
         return (do st <- askF
                    return $ case M.lookup key (stateExamples st) of
                             Just n -> B.str $ tshow n
@@ -2558,7 +2351,6 @@ normalCite = try $ do
   citations <- citeList
   spnl
   char ']'
-  -- not a link or a bracketed span
   notFollowedBy (try (void source) <|>
                   (guardEnabled Ext_bracketed_spans *> void attributes) <|>
                   void reference)
@@ -2618,9 +2410,6 @@ singleQuoted = do
       many1Till inline singleQuoteEnd))
     <|> (return (return (B.str "\8217")))
 
--- doubleQuoted will handle regular double-quoted sections, as well
--- as dialogues with an open double-quote without a close double-quote
--- in the same paragraph.
 doubleQuoted :: PandocMonad m => MarkdownParser m (F Inlines)
 doubleQuoted = do
   doubleQuoteStart
