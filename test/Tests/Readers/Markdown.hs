@@ -176,9 +176,9 @@ positionedScriptCodeTests = testGroup "sourcepos: script code spans" $
     ]
   where
     check (source, position, content) = testCase (unpack source) $ do
-      let located = purely $ readMarkdown def { readerExtensions =
+      let located = purely (readMarkdown def { readerExtensions =
                       enableExtension Ext_sourcepos
-                        (disableExtension Ext_smart pandocExtensions) } source
+                        (disableExtension Ext_smart pandocExtensions) }) source
       assertEqual "located Code, not the entire script"
         [(position, content)] (query codePosition located)
       assertEqual "sourcepos preserves the ordinary parse"
