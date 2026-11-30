@@ -15,11 +15,12 @@ module Tests.Readers.Markdown (tests) where
 import Data.Text (Text, unpack)
 import qualified Data.Text as T
 import Test.Tasty
-import Test.Tasty.HUnit (HasCallStack)
+import Test.Tasty.HUnit (HasCallStack, assertEqual, testCase)
 import Tests.Helpers
 import Text.Pandoc
 import Text.Pandoc.Arbitrary ()
 import Text.Pandoc.Builder
+import Text.Pandoc.Walk (query, walk)
 
 markdown :: Text -> Pandoc
 markdown = purely $ readMarkdown def { readerExtensions =
@@ -148,21 +149,48 @@ bareLinkTests =
       autolink "https://example.org/?anchor=-lala")
   ]
 
-{-
-p_markdown_round_trip :: Block -> Bool
-p_markdown_round_trip b = matches d' d''
-  where d'  = normalize $ Pandoc (Meta [] [] []) [b]
-        d'' = normalize
-              $ readMarkdown def { readerSmart = True }
-              $ writeMarkdown def d'
-        matches (Pandoc _ [Plain []]) (Pandoc _ []) = True
-        matches (Pandoc _ [Para []]) (Pandoc _ []) = True
-        matches (Pandoc _ [Plain xs]) (Pandoc _ [Para xs']) = xs == xs'
-        matches x y = x == y
--}
+
+stripSourcePositions :: Pandoc -> Pandoc
+stripSourcePositions = walk stripBlocks . walk stripInlines
+  where
+    stripBlocks :: [Block] -> [Block]
+    stripBlocks = concatMap $ \block -> case block of
+      Div ("", [], [("data-pos", _)]) bs -> bs
+      _ -> [block]
+    stripInlines :: [Inline] -> [Inline]
+    stripInlines = concatMap $ \inlineNode -> case inlineNode of
+      Span ("", [], [("data-pos", _)]) ils -> ils
+      _ -> [inlineNode]
+
+positionedScriptCodeTests :: TestTree
+positionedScriptCodeTests = testGroup "sourcepos: script code spans" $
+  map check
+    [ ("x^`γ`^", "1:3-1:6", "γ")
+    , ("x~`γ`~", "1:3-1:6", "γ")
+    , ("x^γ`β`α^", "1:4-1:7", "β")
+    , ("x~γ``β`δ``α~", "1:4-1:11", "β`δ")
+    , ("x^γ\\`β\\`α^", "1:4-1:9", "β")
+    , ("x^γ`β&amp;δ`α^", "1:4-1:13", "β&δ")
+    , ("x^&alpha;`β`γ^", "1:10-1:13", "β")
+    , ("x^`γ\\`^", "1:3-1:7", "γ")
+    ]
+  where
+    check (source, position, content) = testCase (unpack source) $ do
+      let located = purely (readMarkdown def { readerExtensions =
+                      enableExtension Ext_sourcepos
+                        (disableExtension Ext_smart pandocExtensions) }) source
+      assertEqual "located Code, not the entire script"
+        [(position, content)] (query codePosition located)
+      assertEqual "sourcepos preserves the ordinary parse"
+        (markdown source) (stripSourcePositions located)
+    codePosition :: Inline -> [(Text, Text)]
+    codePosition (Span ("", [], [("data-pos", position)])
+                       [Code _ content]) = [(position, content)]
+    codePosition _ = []
 
 tests :: [TestTree]
-tests = [ testGroup "inline code"
+tests = [ positionedScriptCodeTests
+        , testGroup "inline code"
           [ "with attribute" =:
             "`document.write(\"Hello\");`{.javascript}"
             =?> para
@@ -369,16 +397,16 @@ tests = [ testGroup "inline code"
           , test markdownSmart "apostrophe in French"
             ("À l'arrivée de la guerre, le thème de l'«impossibilité du socialisme»"
             =?> para "À l’arrivée de la guerre, le thème de l’«impossibilité du socialisme»")
-          , test markdownSmart "apostrophe after math" $ -- issue #1909
+          , test markdownSmart "apostrophe after math" $
               "The value of the $x$'s and the systems' condition." =?>
               para (text "The value of the " <> math "x" <> text "\8217s and the systems\8217 condition.")
           , test markdownSmart "unclosed double quote"
             ("**this should \"be bold**"
             =?> para (strong "this should \8220be bold"))
-          , test markdownSmart "single quote in inline note within single quotes" $ -- issue #11613
+          , test markdownSmart "single quote in inline note within single quotes" $
               "'a^['b'.] c.'" =?>
               para (singleQuoted ("a" <> note (para (singleQuoted "b" <> ".")) <> space <> "c."))
-          , test markdownSmart "double quote in inline note within double quotes" $ -- issue #11613
+          , test markdownSmart "double quote in inline note within double quotes" $
               "\"a^[\"b\".] c.\"" =?>
               para (doubleQuoted ("a" <> note (para (doubleQuoted "b" <> ".")) <> space <> "c."))
           ]
@@ -449,10 +477,6 @@ tests = [ testGroup "inline code"
                   <>
                   divWith ("",[],[]) mempty
           ]
--- the round-trip properties frequently fail
---        , testGroup "round trip"
---          [ property "p_markdown_round_trip" p_markdown_round_trip
---          ]
         , testGroup "definition lists"
           [ "no blank space" =:
             "foo1\n  :  bar\n\nfoo2\n  : bar2\n  : bar3\n" =?>
@@ -544,7 +568,7 @@ tests = [ testGroup "inline code"
                 ] "@1657:huyghens")
           ]
         , let citation = cite [Citation "cita" [] [] AuthorInText 1 0] (str "@cita")
-          in testGroup "footnote/link following citation" -- issue #2083
+          in testGroup "footnote/link following citation"
           [ "footnote" =:
               T.unlines [ "@cita[^note]"
                         , ""
