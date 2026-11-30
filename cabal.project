@@ -5,7 +5,11 @@ packages: .
 constraints: skylighting-format-blaze-html >= 0.1.2.1,
              skylighting-format-context >= 0.1.0.2,
              auto-update >= 0.2.6,
-             crypton >= 1.1.1
+             crypton >= 1.1.1,
+             asciidoc == 0.1.0.4,
+             djot == 0.1.4.1,
+             texmath == 0.13.2.1,
+             typst == 0.11
 
 package pandoc
   flags: +embed_data_files +http
