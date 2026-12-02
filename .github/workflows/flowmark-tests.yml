@@ -1,0 +1,31 @@
+name: Flowmark native tests
+
+on:
+  pull_request:
+    branches: [flowmark-sourcepos]
+
+permissions:
+  contents: read
+
+jobs:
+  native-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install native dependencies
+        run: sudo apt-get install -y libnuma-dev
+      - name: Set up GHC and Cabal
+        run: |
+          sudo chown -R "$USER" /usr/local/.ghcup
+          ghcup install ghc --set 9.10
+          ghcup install cabal --set latest
+      - uses: actions/cache@v6
+        with:
+          path: ~/.local/state/cabal
+          key: flowmark-native-tests-${{ runner.os }}-${{ hashFiles('cabal.project', '**/*.cabal') }}
+          restore-keys: flowmark-native-tests-${{ runner.os }}-
+      - name: Build and run Pandoc test suite
+        run: |
+          cabal update
+          cabal test test-pandoc --enable-tests --disable-optimization --ghc-option=-Werror --test-show-details=direct
